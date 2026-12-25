@@ -229,7 +229,15 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
         let db;
         function initDB() { if(EXPORTED_DATA) return Promise.resolve(null); return new Promise(r=>{const q=indexedDB.open(DB_NAME,1);q.onupgradeneeded=e=>{const d=e.target.result;if(!d.objectStoreNames.contains('photos'))d.createObjectStore('photos',{keyPath:"id"});if(!d.objectStoreNames.contains('music'))d.createObjectStore('music',{keyPath:"id"})};q.onsuccess=e=>{db=e.target.result;r(db)};q.onerror=()=>r(null)});}
         function savePhotoToDB(b){if(!db)return null;const t=db.transaction('photos',"readwrite");const i=Date.now()+Math.random().toString();t.objectStore('photos').add({id:i,data:b});return i;}
-        function loadPhotosFromDB(){if(EXPORTED_DATA) return Promise.resolve(EXPORTED_DATA.photos || []); if(!db)return Promise.resolve([]); return new Promise(r=>{db.transaction('photos',"readonly").objectStore('photos').getAll().onsuccess=e=>r(e.target.result)});}
+        function photosSeeded(){ try{ return !!localStorage.getItem('v176_photos_seeded_v1'); }catch(e){ return false; } }
+        /* 微信内置浏览器 / 无痕模式下 IndexedDB 可能不可用：此时直接用内置照片渲染，保证别人打开就能看到 */
+        async function loadPhotosFromDB(){
+            if(EXPORTED_DATA) return Promise.resolve(EXPORTED_DATA.photos || []);
+            let arr=[];
+            if(db) { try{ arr=await new Promise(r=>{const q=db.transaction('photos',"readonly").objectStore('photos').getAll();q.onsuccess=e=>r(e.target.result||[]);q.onerror=()=>r([]);}); }catch(e){ arr=[]; } }
+            if((!arr || arr.length===0) && !photosSeeded()) arr=BUILTIN_PHOTOS.map(p=>({id:p.id,data:p.data}));
+            return arr;
+        }
         /* 首次打开时把内置照片写入 IndexedDB，之后与普通上传照片一样可管理/删除 */
         async function seedBuiltinPhotos(){
             if(!db || localStorage.getItem('v176_photos_seeded_v1')) return;
@@ -799,7 +807,7 @@ if(manualRotateState.x!==0||manualRotateState.y!==0){const s=CONFIG.interaction.
 
             /* IndexedDB 是异步的：首次触摸时自定义音乐的 src 可能尚未就绪，
                旧逻辑执行一次就注销监听，导致之后再也无法解锁播放。 */
-            let audioUnlocked = false;
+            let audioUnlocked = false, unlockTries = 0;
             const unlock = () => {
                 if (audioUnlocked || !bgmFileOK || !bgmAudio || !bgmAudio.src) return;
                 const p = bgmAudio.play();
@@ -808,12 +816,17 @@ if(manualRotateState.x!==0||manualRotateState.y!==0){const s=CONFIG.interaction.
                         audioUnlocked = true; isMusicPlaying = true; updatePlayBtnUI(true);
                         document.removeEventListener('pointerdown', unlock);
                     }).catch(() => {
-                        bgmFileOK = false; useSynthFallback(); audioUnlocked = true;
-                        document.removeEventListener('pointerdown', unlock);
+                        /* 首次点击常因 8MB 音频尚未缓冲完而失败，多给几次机会，别急着换成合成音乐 */
+                        unlockTries++;
+                        if (unlockTries >= 3) {
+                            bgmFileOK = false; useSynthFallback(); audioUnlocked = true;
+                            document.removeEventListener('pointerdown', unlock);
+                        }
                     });
                 } else audioUnlocked = true;
             };
             document.addEventListener('pointerdown', unlock);
+            document.addEventListener('touchend', unlock, { passive: true });
         })();
 
         init();
